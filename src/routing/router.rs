@@ -111,6 +111,7 @@ pub struct RoutedDecision {
 }
 
 struct TierPass {
+    tier: RoutingQualityFloor,
     fresh: bool,
     confidence_rank: u8,
     evidence: Vec<CapabilityEvidence>,
@@ -152,7 +153,7 @@ fn decisive(winner: &Assessed, other: &Assessed) -> &'static str {
         .map_or("CANONICAL_IDENTITY_TIEBREAK", |(w, _)| w.1)
 }
 
-fn confidence_rank(c: EvidenceConfidence) -> Option<u8> {
+pub(crate) fn confidence_rank(c: EvidenceConfidence) -> Option<u8> {
     match c {
         EvidenceConfidence::OfficialVerified => Some(2),
         EvidenceConfidence::IndependentVerified => Some(1),
@@ -227,6 +228,7 @@ fn assess_floor(
                     Some(ranks) => {
                         let observed = &evidence[0].observation.observed_at;
                         return Ok(Ok(TierPass {
+                            tier,
                             fresh: resolution.freshness == Some(Freshness::Fresh),
                             confidence_rank: ranks.into_iter().min().unwrap_or(0),
                             evidence: evidence.iter().map(|e| (*e).clone()).collect(),
@@ -281,13 +283,14 @@ pub const SELECTED_HARD_FILTERS: [&str; 7] = [
     "QUALITY_FLOOR_MET",
 ];
 
-/// Routes one request. Deterministic: equal inputs give equal decisions.
-pub fn route(
+#[path = "managed.rs"]
+pub mod managed;
+
+fn assess(
     request: &RoutingRequest,
     ctx: &RouteContext<'_>,
-    decision_id: String,
-    fallback_from: Option<String>,
-) -> Result<RoutedDecision, RouteError> {
+    legacy: bool,
+) -> Result<(RoutingQualityFloor, Vec<Assessed>), RouteError> {
     let core = request.core();
     let floor =
         if floor_rank(task_class_floor(core.task_class())) > floor_rank(core.quality_floor()) {
@@ -311,7 +314,22 @@ pub fn route(
             reasons.push(identity_reason(r).to_owned());
         }
         let rejections = a.bounded_eligibility_outcome().rejections();
-        reasons.extend(rejections.iter().map(eligibility_reason));
+        reasons.extend(
+            rejections
+                .iter()
+                .filter(|reason| {
+                    legacy
+                        || !matches!(
+                            reason,
+                            CandidateEligibilityRejection::RequiredCapabilityUnsupported(_)
+                                | CandidateEligibilityRejection::RequiredCapabilityUnknown(_)
+                                | CandidateEligibilityRejection::RecordedTechnicalStatusIneligible(
+                                    _
+                                )
+                        )
+                })
+                .map(eligibility_reason),
+        );
         let tier = match assess_floor(
             ctx.registry,
             &candidate,
@@ -332,7 +350,7 @@ pub fn route(
                 CandidateEligibilityRejection::AvailabilityIneligible(
                     AvailabilityStateKind::RateLimited | AvailabilityStateKind::SessionExhausted,
                 ),
-            ] if reasons.len() == 1 => availability.retry_after_seconds().flatten(),
+            ] if legacy && reasons.len() == 1 => availability.retry_after_seconds().flatten(),
             _ => None,
         };
         let preferred = core
@@ -341,12 +359,13 @@ pub fn route(
             .iter()
             .filter_map(|c| CapabilityId::try_new(c.clone()).ok())
             .filter(|c| {
-                ctx.registry.compatibility(
-                    candidate.provider_id(),
-                    candidate.model_id(),
-                    candidate.runtime_id(),
-                    c,
-                ) == Compatibility::Confirmed
+                legacy
+                    && ctx.registry.compatibility(
+                        candidate.provider_id(),
+                        candidate.model_id(),
+                        candidate.runtime_id(),
+                        c,
+                    ) == Compatibility::Confirmed
             })
             .count();
         assessed.push(Assessed {
@@ -359,6 +378,18 @@ pub fn route(
         });
     }
 
+    Ok((floor, assessed))
+}
+
+/// Routes one request. Deterministic: equal inputs give equal decisions.
+pub fn route(
+    request: &RoutingRequest,
+    ctx: &RouteContext<'_>,
+    decision_id: String,
+    fallback_from: Option<String>,
+) -> Result<RoutedDecision, RouteError> {
+    let core = request.core();
+    let (floor, assessed) = assess(request, ctx, true)?;
     let mut eligible: Vec<&Assessed> = assessed.iter().filter(|a| a.reasons.is_empty()).collect();
     // Stable: equal keys keep canonical registry order.
     eligible.sort_by_key(|a| std::cmp::Reverse(a.key().map(|k| k.0)));
@@ -418,25 +449,7 @@ pub fn route(
 
     let selected = winner.map(|w| {
         let tier = w.tier.as_ref().expect("winner passed the floor");
-        let mut evidence: Vec<_> = tier.evidence.iter().map(evidence_core).collect();
-        for required in core.required_capabilities() {
-            let subject = CapabilitySubject::ModelRuntimePair {
-                provider_id: w.candidate.provider_id().clone(),
-                model_id: w.candidate.model_id().clone(),
-                runtime_id: w.candidate.runtime_id().clone(),
-            };
-            evidence.extend(
-                ctx.registry
-                    .capability_evidence(&subject, required)
-                    .unwrap_or_default()
-                    .iter()
-                    .filter(|e| {
-                        e.observation.confidence == EvidenceConfidence::OfficialVerified
-                            && e.value == Some(CapabilityValue::Boolean(true))
-                    })
-                    .map(evidence_core),
-            );
-        }
+        let evidence = selected_evidence(w, core, ctx.registry);
         let confidence = if !tier.fresh {
             DecisionConfidence::Low
         } else if w.available && tier.confidence_rank == 2 {
@@ -499,4 +512,32 @@ pub fn route(
         decision,
         wait_after_seconds: wait_after,
     })
+}
+
+fn selected_evidence(
+    w: &Assessed,
+    core: &crate::RoutingRequestNonTemporalCore,
+    registry: &Registry,
+) -> Vec<CapabilityEvidenceNonTemporalCore> {
+    let tier = w.tier.as_ref().expect("winner passed the floor");
+    let mut evidence: Vec<_> = tier.evidence.iter().map(evidence_core).collect();
+    for required in core.required_capabilities() {
+        let subject = CapabilitySubject::ModelRuntimePair {
+            provider_id: w.candidate.provider_id().clone(),
+            model_id: w.candidate.model_id().clone(),
+            runtime_id: w.candidate.runtime_id().clone(),
+        };
+        evidence.extend(
+            registry
+                .capability_evidence(&subject, required)
+                .unwrap_or_default()
+                .iter()
+                .filter(|e| {
+                    e.observation.confidence == EvidenceConfidence::OfficialVerified
+                        && e.value == Some(CapabilityValue::Boolean(true))
+                })
+                .map(evidence_core),
+        );
+    }
+    evidence
 }

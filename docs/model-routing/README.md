@@ -1,4 +1,4 @@
-# Model Routing (Wave 2: MR-W2-1..3, MR-WIRE)
+# Model Routing
 
 Routing chooses a (provider, model, runtime) triple from registry evidence
 only, records why, and fails over on availability limits without losing the
@@ -21,8 +21,9 @@ association and keeps every reason a candidate fails:
 5. ranking: AVAILABLE > DEGRADED, fresh > stale tier evidence, more Confirmed
    preferred capabilities, stronger tier confidence, canonical id order.
 
-No vendor constant and no cost term: cost components are explicit null
-(UNKNOWN) and `estimated_cost_class` is UNKNOWN until the W5 estimator.
+The legacy entry point emits explicit null score components and UNKNOWN
+`estimated_cost_class`. The public intelligence facade below adds the cost
+estimator for compositions with scoped evidence.
 `decisive_factor` names the first ranking key that separated the winner;
 each alternative's `rejection_reason` lists all its reason codes (axis
 prefixed: `AVAILABILITY:`, `AUTH:`, `PROVIDER_POLICY:`,
@@ -117,11 +118,10 @@ rather than rounded, saturated or reported as malformed. Open capability
 values are held to the same rule. Fixtures in `src/routing/wire/fixtures/`;
 the numeric expectation tables come from an independent CPython oracle.
 
-## Not in this wave
+## Deferred recovery event
 
-`PROVIDER_RECOVERED` (no authenticated recovery producer),
-`USER_ROUTING_INPUT`/modes/pinning (MR-W5-3), live policy gate (MR-W5-1),
-calibration/cost/refresh/discovery (MR-W5-2).
+`PROVIDER_RECOVERED` remains deferred until an authenticated recovery
+producer supplies the required post-demotion evidence.
 
 ## Core/State library composition
 
@@ -161,3 +161,141 @@ Receipt validation refuses faulty-port success before advancing memory. It canno
 roll back any writes that the faulty port already committed. Historical fact
 receipts remain valid after later facts and reopening; current lifecycle alone
 does not establish a receipt’s identity.
+
+## Public model intelligence (Waves 4/5)
+
+`receipts_model_routing::intelligence::service::RoutingIntelligence` is the
+ordinary public composition over `PersistentRegistry` and `RoutingStatePort`.
+Trusted composition owns the writer port and supplies scoped, redacted live
+evidence. Workers receive candidate queries or a read-only registry. Use
+`list_candidates` to see eligible triples in rank order, each refusal and
+the separate auth, policy, availability and path-authorization fields.
+An unmet distinct-provider constraint reports
+`UNAVAILABLE_NO_SECOND_ELIGIBLE_RUNTIME`. Same-provider review requires a
+separate request admitted by the caller's assurance policy.
+
+For an admitted request, retain the immutable result of `plan` and hand it to
+`publish`. The existing Core adapter resolves the admitted request content.
+Publishing records the decision and events through State, including
+`USER_ROUTING_INPUT` when a supplied user choice was evaluated. Retry the same
+plan after uncertain acknowledgement. Changed inputs need a new decision
+identity. This path proposes an executor. Core owns current dispatch
+admission, lease and budget reservation, safety and the actual launch.
+The existing `route` and `RouteContext` remain usable by their callers.
+
+### Discovery and freshness
+
+Refresh one provider listing or one capability slot at a time. The composition
+supplies the trigger and trusted time; a TTL hit avoids calling the producer.
+Explicit, critical, discovery, connection, deprecation and failover triggers
+can request refresh before expiry. A complete listing publishes new models
+as DISCOVERED then UNASSESSED in a single transaction. It does not supply a
+runtime association, a tier, or an assessment. A new complete list that omits
+an old model leaves its history intact and excludes it from selection.
+Historical ModelCapability records and the current State schema carry the
+listing and its provenance. The minimum reader needs the reserved model-list
+decoder introduced in `b879e4300030616dcdb643106322a70ee7a70c44` and present in
+the reviewed precursor `84371b68d7cacb0bc7adece448768008958360ba` and its repair
+successor. The baseline `3454ae23` reader can open State v28 and replay
+original-format history. It refuses the first new model-list record.
+Mixed-version operation and rollback of a populated new registry are
+unsupported. State v28 compatibility covers the database schema.
+
+The merged native Provider reports unobserved
+model lists as Unknown. Runtime probe reports still establish only observed
+flags; installation and flags supply no auth, compatibility or health proof.
+
+Defaults are 24 hours for lists, 7 days for capability, quote, runtime and
+provider-policy evidence, 30 days for benchmark priors and 120 seconds for
+auth and availability. Policy reverification deadlines can expire sooner.
+Project-local feedback has no TTL. An attempted capability refresh that
+fails or returns unusable evidence keeps prior history and marks the
+requested slot stale in the current process. Fresh, sourced evidence at a
+new observation instant can clear that failure. Two provider-list
+failures degrade eligible availability until a newer successful refresh.
+A restart rebuilds the durable listings and capability evidence. It needs
+fresh critical confirmation again. A cached replay cannot clear a failed
+critical refresh. Provider policy, auth and availability expiry are hard
+gates. Stale quality and model-list evidence lower rank and can trigger an ask.
+Managed eligibility and provenance use the latest sourced, nonfuture
+capability evidence. A correction can supersede older history. Unknown and
+conflicting latest values cannot qualify or satisfy the TTL cache. Required
+capabilities must meet the freshness cutoff, remain strictly within their TTL,
+and have no outstanding refresh failure. Stale required evidence refuses both
+selection and waiting. Optional stale evidence earns no preference. Legacy
+compatibility continues to inspect all history.
+
+Only a sourced current `VERIFIED_ALLOWED` policy for the exact provider,
+runtime, credential mode and execution context passes the policy check.
+Independent, fresh Runtime auth must match the configured connection.
+A durable safety or policy hold blocks the whole project-scoped request
+across reopen. Selecting a different provider, citing an earlier decision
+or omitting the predecessor cannot clear it. Publication rechecks the hold
+before writing and allows an exact retry to recover its original receipt.
+Clearance requires an authenticated producer. Refreshed registry listings
+and runtime probes have no D5/N6 recovery authority.
+
+A rate or session limit permits a wait only when it is the sole final
+managed gate refusal. The remaining window rounds up to whole seconds and
+expires at the exact retry boundary. The configured wait budget still applies.
+
+### Calibration and selection
+
+Review feedback uses existing `ModelObservation` records, with idempotent
+records-only publication. Query aggregates one project, provider/model/runtime
+triple, task class and difficulty cohort at a trusted cutoff. First-pass
+acceptance, acceptance after repair and rejection count toward the quality
+sample. Accepted-after-repair counts as a first-pass rejection. Excluded
+observations stay in history. Outage, timeout, cancellation and override
+counts remain separate. The observation schema carries no test verdict, so
+test-failure rate remains unknown. Amounts and latency must be finite and nonnegative
+for calculations. Historical invalid values are skipped and reported.
+Quoted pricing is distinct from observed spend and accepted-result cost.
+
+The descriptive Wilson interval shows local sample uncertainty. A sourced,
+fresh, matched official or independent prior has weight equal to the
+configured sample threshold. The local rejection estimate has weight equal
+to its sample size. Without a prior, the estimate stays Unknown below the
+threshold. The default threshold is ten. Decisions record sample size and a
+digest of the exact canonical contributing observation cohort. A bounded
+calibration trial needs an assessed exact runtime path, explicit audited
+trial authorization and a finite budget. Initial security and architecture
+work cannot use a trial. The normal promotion method checks the configured
+cohort threshold and first-pass acceptance rate before applying the
+existing lifecycle transition.
+
+Cost ranking uses priced implementation, review, repair and bounded
+escalation in the same monetary unit as the budget. For rejection probability
+`p`, it charges implementation and review once, then a repair and review
+with weights `p, p², ...` through the configured repair limit, and escalation
+with the probability of rejecting the last review. The budget compares the
+complete plan at `p = 1` with the tighter of available funds and the request
+cap. The budget ceiling sums represented binary64 charges exactly and rounds
+up once. Overflow leaves the ceiling Unknown. Missing, invalid, stale and
+wrong-request quotes stay Unknown. An
+uncapped query can use a relative tier proxy when both costs are Unknown.
+A finite budget requires a known ceiling.
+
+The effective floor is the higher of the request and task-class floor.
+Security-critical work defaults to quality-first ranking. Within the same
+tier, quality-first uses the evidence-backed rejection estimate. Preferences rank eligible triples; pins restrict them. Neither can grant
+authorization, clear a hold, raise a budget, or lower a floor.
+`AUTO_CURRENT` selects from the ranked set. `ASK_ON_UNCERTAINTY` can ask on
+thin or stale evidence for frontier work, close ranks or a changed provider.
+`USER_CONTROLLED` asks before frontier work. A user choice binds the request
+digest, project, execution context and connection, and all gates are
+recomputed. A pin with no eligible match is surfaced without switching models.
+
+### Local metrics
+
+The read-only report includes measured process-local routing time, routing
+spend as a fraction of supplied measured total spend, unknown/stale/conflicted
+latest capability slots among recorded slots, and above-economy selections
+among published economy-class selections. A zero denominator produces
+Unknown. Publication replays do not increment selection counts. Reports
+contain numbers only, with no prompts, source text, credential or account
+identifiers. Slot freshness applies the caller's cutoff, the capability TTL
+(runtime TTL for recorded runtime probe flags), and scoped refresh failures.
+Benchmark cache and prior TTLs apply at their respective consumers.
+Fixture coverage is separate from live native provider and merged CLI
+admission proofs.

@@ -223,6 +223,28 @@ pub fn persist_decision<P: RoutingStatePort>(
     scope: &EventScope,
     decision: &RoutingDecisionNonTemporalCore,
 ) -> Result<PublicationReceipt, RoutingPersistError<P::Error>> {
+    persist_decision_events(port, scope, decision, false)
+}
+
+pub(crate) fn persist_managed_decision<P: RoutingStatePort>(
+    port: &mut P,
+    scope: &EventScope,
+    decision: &RoutingDecisionNonTemporalCore,
+) -> Result<PublicationReceipt, RoutingPersistError<P::Error>> {
+    persist_decision_events(
+        port,
+        scope,
+        decision,
+        decision.user_involved() == Some(true),
+    )
+}
+
+fn persist_decision_events<P: RoutingStatePort>(
+    port: &mut P,
+    scope: &EventScope,
+    decision: &RoutingDecisionNonTemporalCore,
+    user_input: bool,
+) -> Result<PublicationReceipt, RoutingPersistError<P::Error>> {
     let task = decision
         .task_id()
         .ok_or(RoutingPersistError::TaskIdRequired)?;
@@ -232,12 +254,14 @@ pub fn persist_decision<P: RoutingStatePort>(
         decision.decision_id(),
         &encode_routing_decision(decision),
     )?;
-    let events = decision_event_types(decision.outcome())
-        .iter()
+    let events = user_input
+        .then_some(EventType::UserRoutingInput)
+        .into_iter()
+        .chain(decision_event_types(decision.outcome()).iter().copied())
         .map(|t| {
             record_event(
                 scope,
-                *t,
+                t,
                 EventSubject {
                     kind: SubjectKind::Task,
                     id: task.to_owned(),
@@ -312,6 +336,49 @@ pub fn load_decision(
         .find_decision_record(project_id, DecisionRecordKind::RoutingDecision, decision_id)?
         .map(|r| decode_routing_decision(r.record_json()).map_err(RoutingPersistError::Decode))
         .transpose()
+}
+
+pub(crate) const SAFETY_PENDING: &str = "SAFETY:SAFETY_CHECK_PENDING";
+pub(crate) const SAFETY_BLOCKED: &str = "SAFETY:POLICY_BLOCKED";
+
+pub(crate) fn safety_hold_reason(
+    decision: &RoutingDecisionNonTemporalCore,
+) -> Option<&'static str> {
+    if decision.outcome() != RoutingDecisionOutcome::Blocked {
+        return None;
+    }
+    match decision.selection_reason()?.decisive_factor()? {
+        SAFETY_PENDING | "SAFETY_CHECK_PENDING" => Some(SAFETY_PENDING),
+        SAFETY_BLOCKED | "POLICY_BLOCKED" => Some(SAFETY_BLOCKED),
+        reason if reason.starts_with("SAFETY:") => Some(SAFETY_PENDING),
+        _ => None,
+    }
+}
+
+/// Holds are monotonic for the admitted request identity until an authenticated
+/// clearance contract exists. Provider changes and caller timestamps do not
+/// change the durable lineage.
+pub(crate) fn durable_safety_hold<E>(
+    reader: &SqliteStateRepository,
+    project: &str,
+    request_id: &str,
+) -> Result<Option<&'static str>, RoutingPersistError<E>> {
+    let mut hold = None;
+    for record in
+        reader.list_decision_records(project, DecisionRecordKind::RoutingDecision, None)?
+    {
+        if record.link_id() != Some(request_id) {
+            continue;
+        }
+        let decision =
+            decode_routing_decision(record.record_json()).map_err(RoutingPersistError::Decode)?;
+        match safety_hold_reason(&decision) {
+            Some(SAFETY_BLOCKED) => return Ok(Some(SAFETY_BLOCKED)),
+            Some(pending) => hold = Some(pending),
+            None => {}
+        }
+    }
+    Ok(hold)
 }
 
 /// Number of persisted `fallback_from` links behind `decision_id`

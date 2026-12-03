@@ -2,7 +2,7 @@
 
 use crate::registry::{ModelId, ProviderId, Registry, RuntimeId};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RegistryCandidateIdentity {
     provider_id: ProviderId,
     model_id: ModelId,

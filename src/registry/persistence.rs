@@ -24,6 +24,7 @@
 //! the identical call after a lost acknowledgement
 //! returns the original receipt.
 
+use crate::policy_eligibility::{ModelRoutingDateTimeV1, compare_instants};
 use receipts_runtime_adapters::{
     CapabilityStatus, ClaudeCapabilityEvidence, CodexCapabilityEvidence, RuntimeCapabilities,
 };
@@ -32,16 +33,20 @@ use receipts_state::{
     SqliteStateRepository, SubjectKind as StateSubjectKind,
 };
 use serde_json::{Value, json};
+use std::cmp::Ordering;
 
 use super::*;
 use crate::intelligence::DemotionReason;
 use crate::persistence::{
-    EventScope, Publication, RoutingPersistError, RoutingStatePort, publish, record_event,
+    EventScope, Publication, PublicationReceipt, RoutingPersistError, RoutingStatePort, publish,
+    record_event,
 };
 use crate::wire::{decode_model_capability, encode_model_capability};
 
 pub const RESERVED_CAPABILITY_PREFIX: &str = "receipts.registry.";
+pub(crate) const RUNTIME_PROBE_PREFIX: &str = "runtime_probe.";
 const PROVIDER: &str = "receipts.registry.provider";
+const MODEL_LIST: &str = "receipts.registry.model_list";
 const MODEL: &str = "receipts.registry.model";
 const RUNTIME: &str = "receipts.registry.runtime";
 const ASSOCIATION: &str = "receipts.registry.association";
@@ -54,6 +59,8 @@ pub enum RegistryPersistError<E> {
     ReservedCapability,
     /// A probe report names a different runtime.
     ProbeRuntimeMismatch,
+    ScopeMismatch,
+    InvalidRefreshEvidence,
     /// A stored record could not be replayed (index in append order).
     CorruptHistory(usize),
     /// A validated change did not replay from its own record (encoding bug).
@@ -213,6 +220,45 @@ fn replay(service: &mut ModelIntelligenceService, record: &ModelCapabilityRecord
         (PROVIDER, SubjectKind::Model) if truthy && record.model_id().is_none() => {
             ok(service.insert_provider(provider()?, observation))
         }
+        (MODEL_LIST, SubjectKind::Model) if record.model_id().is_none() => {
+            let provider = provider()?;
+            let models = record
+                .value()?
+                .as_array()?
+                .iter()
+                .map(|v| ModelId::try_new(v.as_str()?.to_owned()).ok())
+                .collect::<Option<Vec<_>>>()?;
+            if observation.source_ref.is_none()
+                || compare_instants(&observation.observed_at, &observation.observed_at).is_err()
+                || !models.windows(2).all(|w| w[0] < w[1])
+                || service.registry.provider(provider.as_str()).is_none()
+                || models.iter().any(|m| {
+                    service
+                        .registry
+                        .model(provider.as_str(), m.as_str())
+                        .is_none()
+                })
+                || service
+                    .registry
+                    .model_list(provider.as_str())
+                    .is_some_and(|previous| {
+                        compare_instants(
+                            &previous.observation.observed_at,
+                            &observation.observed_at,
+                        ) != Ok(Ordering::Less)
+                    })
+            {
+                return None;
+            }
+            service.registry.model_lists.insert(
+                provider,
+                ProviderModelList {
+                    models,
+                    observation,
+                },
+            );
+            Some(())
+        }
         (MODEL, SubjectKind::Model)
             if truthy && record.lifecycle_state() == Some(LifecycleState::Discovered) =>
         {
@@ -251,7 +297,7 @@ pub(crate) fn probe_entries(report: &RuntimeCapabilities) -> Vec<(String, Capabi
     let named = |pairs: Vec<(&str, CapabilityValue)>| {
         pairs
             .into_iter()
-            .map(|(n, v)| (format!("runtime_probe.{n}"), v))
+            .map(|(n, v)| (format!("{RUNTIME_PROBE_PREFIX}{n}"), v))
             .collect()
     };
     match report {
@@ -272,7 +318,7 @@ pub(crate) fn probe_entries(report: &RuntimeCapabilities) -> Vec<(String, Capabi
             .entries()
             .map(|(n, s)| {
                 (
-                    format!("runtime_probe.{n}"),
+                    format!("{RUNTIME_PROBE_PREFIX}{n}"),
                     match s {
                         CapabilityStatus::Supported => CapabilityValue::Boolean(true),
                         CapabilityStatus::Unsupported => CapabilityValue::Boolean(false),
@@ -319,6 +365,97 @@ impl PersistentRegistry {
         })
     }
 
+    pub fn project_id(&self) -> &str {
+        &self.project_id
+    }
+
+    /// Commit one complete provider slice. Enumeration cannot promote a model
+    /// or create a runtime association. Unknown/failed listings never call this.
+    pub(crate) fn record_model_list<P: RoutingStatePort>(
+        &mut self,
+        port: &mut P,
+        scope: &EventScope,
+        provider: &ProviderId,
+        mut list: ProviderModelList,
+        now: &ModelRoutingDateTimeV1,
+    ) -> Result<(), RegistryPersistError<P::Error>> {
+        if provider.as_str().trim().is_empty()
+            || list.models.iter().any(|id| id.as_str().trim().is_empty())
+            || list.observation.source_ref.is_none()
+            || !matches!(
+                compare_instants(&list.observation.observed_at, now),
+                Ok(Ordering::Less | Ordering::Equal)
+            )
+        {
+            return Err(RegistryPersistError::InvalidRefreshEvidence);
+        }
+        list.models.sort();
+        list.models.dedup();
+        if let Some(previous) = self.registry().model_list(provider.as_str()) {
+            match compare_instants(
+                &previous.observation.observed_at,
+                &list.observation.observed_at,
+            ) {
+                Ok(Ordering::Less) => {}
+                Ok(Ordering::Equal) if previous == &list => return Ok(()),
+                _ => return Err(RegistryPersistError::InvalidRefreshEvidence),
+            }
+        }
+
+        let make = |cap, model, value, lifecycle| {
+            structural(
+                SubjectKind::Model,
+                provider,
+                model,
+                None,
+                cap,
+                value,
+                &list.observation,
+                lifecycle,
+            )
+        };
+        let mut changes = Vec::new();
+        if self.registry().provider(provider.as_str()).is_none() {
+            changes.push((
+                make(PROVIDER, None, Value::Bool(true), None),
+                EventType::RegistryRefreshed,
+            ));
+        }
+        for model in &list.models {
+            if self
+                .registry()
+                .model(provider.as_str(), model.as_str())
+                .is_none()
+            {
+                changes.push((
+                    make(
+                        MODEL,
+                        Some(model),
+                        Value::Bool(true),
+                        Some(LifecycleState::Discovered),
+                    ),
+                    EventType::ModelDiscovered,
+                ));
+                changes.push((
+                    make(
+                        LIFECYCLE,
+                        Some(model),
+                        evidence_value(&LifecycleEvidence::ReadyForAssessment),
+                        Some(LifecycleState::Unassessed),
+                    ),
+                    EventType::ModelLifecycleChanged,
+                ));
+            }
+        }
+        let names = list.models.iter().map(ModelId::as_str).collect::<Vec<_>>();
+        changes.push((
+            make(MODEL_LIST, None, json!(names), None),
+            EventType::RegistryRefreshed,
+        ));
+        self.append_all(port, scope, changes)?;
+        Ok(())
+    }
+
     pub fn registry(&self) -> &Registry {
         self.service.registry()
     }
@@ -334,9 +471,16 @@ impl PersistentRegistry {
         port: &mut P,
         scope: &EventScope,
         changes: Vec<(ModelCapabilityRecord, EventType)>,
-    ) -> Result<Vec<EventPersistReceiptV1>, RegistryPersistError<P::Error>> {
+    ) -> Result<PublicationReceipt, RegistryPersistError<P::Error>> {
+        if self.project_id != scope.project_id {
+            return Err(RegistryPersistError::ScopeMismatch);
+        }
         if changes.is_empty() {
-            return Ok(Vec::new());
+            return Ok(PublicationReceipt {
+                events: Vec::new(),
+                fact: None,
+                replayed: false,
+            });
         }
         let mut next = ModelIntelligenceService {
             registry: self.service.registry.clone(),
@@ -370,7 +514,7 @@ impl PersistentRegistry {
         let receipt = publish(port, &publication)?;
         self.service = next;
         self.next_sequence += changes.len() as u64;
-        Ok(receipt.events)
+        Ok(receipt)
     }
 
     fn append<P: RoutingStatePort>(
@@ -382,6 +526,7 @@ impl PersistentRegistry {
     ) -> Result<EventPersistReceiptV1, RegistryPersistError<P::Error>> {
         Ok(self
             .append_all(port, scope, vec![(record, event)])?
+            .events
             .pop()
             .expect("one change, one receipt"))
     }
@@ -545,6 +690,26 @@ impl PersistentRegistry {
         observed_at: crate::policy_eligibility::ModelRoutingDateTimeV1,
         source_ref: crate::EvidenceSourceRef,
     ) -> Result<Vec<EventPersistReceiptV1>, RegistryPersistError<P::Error>> {
+        self.publish_runtime_probe(
+            port,
+            scope,
+            (provider_id, runtime_id),
+            report,
+            observed_at,
+            source_ref,
+        )
+        .map(|receipt| receipt.events)
+    }
+
+    pub(crate) fn publish_runtime_probe<P: RoutingStatePort>(
+        &mut self,
+        port: &mut P,
+        scope: &EventScope,
+        (provider_id, runtime_id): (&ProviderId, &RuntimeId),
+        report: &RuntimeCapabilities,
+        observed_at: crate::policy_eligibility::ModelRoutingDateTimeV1,
+        source_ref: crate::EvidenceSourceRef,
+    ) -> Result<PublicationReceipt, RegistryPersistError<P::Error>> {
         if let RuntimeCapabilities::Extension(r) = report
             && r.runtime_id() != runtime_id.as_str()
         {
