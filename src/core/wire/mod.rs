@@ -36,6 +36,8 @@ use crate::{
 #[cfg(test)]
 mod contracts_tests;
 #[cfg(test)]
+mod public_capability_tests;
+#[cfg(test)]
 mod tests;
 
 /// Why a wire value was refused or could not become an operational value.
@@ -150,10 +152,12 @@ wire_type!(
 );
 
 mod contracts;
+mod public_capability;
 pub use contracts::{
     DispatchAdmissionDecisionWireV1, FeatureAdmissionDecisionWireV1, FeatureCapabilitySetWireV1,
     GoalEvaluationWireV1, RepairCapsuleWireV1, TaskCapsuleWireV1,
 };
+pub use public_capability::{PublicCapabilityCatalogWireV1, PublicCapabilityDecisionWireV1};
 
 // --- shape primitives -----------------------------------------------------
 

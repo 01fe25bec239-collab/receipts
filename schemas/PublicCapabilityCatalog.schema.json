@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://receipts.invalid/orchestrator/schemas/PublicCapabilityCatalog.schema.json",
+  "title": "Public Capability Catalog",
+  "schema_version": "0.1.0-draft",
+  "x-owner": "BUILD-A2-ORCHESTRATION",
+  "description": "Product build and configuration data for a project.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["catalog_revision", "project_id", "configuration_revision", "entries"],
+  "properties": {
+    "catalog_revision": { "$ref": "#/$defs/id" },
+    "project_id": { "$ref": "#/$defs/id" },
+    "configuration_revision": { "$ref": "#/$defs/id" },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "capability_id", "name", "description", "operations", "build_supported", "configuration", "status"
+        ],
+        "properties": {
+          "capability_id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+(?![\\s\\S])"
+          },
+          "name": { "type": "string", "minLength": 1 },
+          "description": { "type": "string", "minLength": 1 },
+          "operations": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "START_GOAL", "ADVANCE_GOAL", "DISPATCH_WORKER", "BIND_MANAGER",
+                "DISPOSE_SUBTASK", "REQUEST_INDEPENDENT_REVIEW", "EXPAND_REPAIR", "EVALUATE_SEMANTIC"
+              ]
+            }
+          },
+          "build_supported": { "type": "boolean" },
+          "configuration": { "enum": ["ENABLED", "DISABLED", "UNKNOWN"] },
+          "status": {
+            "enum": ["UNSUPPORTED_BUILD", "CONFIGURATION_UNKNOWN", "CONFIGURATION_DISABLED", "CONFIGURED"]
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 200 }
+  }
+}

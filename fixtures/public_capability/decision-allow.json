@@ -1,0 +1,19 @@
+{
+  "decision_id": "decision-1",
+  "capability_id": "review.independent_a4",
+  "subject": {
+    "project_id": "project-a",
+    "goal_id": "goal-a",
+    "graph_id": "graph-a",
+    "graph_version": 184467440737095516170,
+    "context_epoch": 184467440737095516169,
+    "node_id": "review-a",
+    "workstream_id": "scope-a",
+    "operation": "REQUEST_INDEPENDENT_REVIEW"
+  },
+  "catalog_revision": "compiled-a",
+  "configuration_revision": "config-a",
+  "authority_ref": "user-grant-1",
+  "decided_at": "2026-12-03T00:00:00.000000001Z",
+  "outcome": "ALLOW"
+}

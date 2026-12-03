@@ -5,6 +5,7 @@ mod decision_publication;
 mod feature_admission_decision;
 mod feature_capability_set;
 mod json_value;
+mod public_capability;
 mod remote_policy;
 mod review_claims;
 mod state_write_authority;
@@ -23,6 +24,14 @@ pub use feature_capability_set::{
 pub use json_value::{
     OrchestrationJsonNumberError, OrchestrationJsonNumberV1, OrchestrationJsonObjectV1,
     OrchestrationJsonParseError, OrchestrationJsonValueV1,
+};
+pub use public_capability::{
+    CapabilityAuthorizationV1, CapabilityConfigV1, CapabilityDefinitionV1, CapabilityOperationV1,
+    ConfigurationStatusV1, OperationSubjectV1, PublicCapabilityCatalogEntryV1,
+    PublicCapabilityCatalogV1, PublicCapabilityDecisionV1, PublicCapabilityDenialV1,
+    PublicCapabilityOutcomeV1, PublicCapabilityRefusalV1, PublicCapabilityRequestV1,
+    PublicCapabilityStatusV1, UserCapabilityGrantV1, admit_public_capability_v1,
+    known_public_capability_definitions_v1, public_capability_catalog_v1,
 };
 pub use remote_policy::{ProjectRemotePolicy, WorkspaceCompositionLevel};
 pub use review_claims::{
@@ -66,3 +75,6 @@ mod review_claim_tests;
 
 #[cfg(test)]
 mod workspace_recovery_tests;
+
+#[cfg(test)]
+mod public_capability_tests;
