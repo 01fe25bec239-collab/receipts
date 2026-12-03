@@ -270,7 +270,11 @@ fn missing_project_dir_and_bad_usage_are_explicit() {
         assert_eq!(out.code, 1);
         assert_eq!(
             out.stderr,
-            "usage: receipts hook <claude|codex> <Event> | receipts codex-native-enroll <directory> <executable> <project> <plugin>\n"
+            concat!(
+                "usage: receipts hook <claude|codex> <Event>",
+                " | receipts codex-native-enroll <directory> <executable> <project> <plugin>",
+                " | receipts <PRODUCT_LOGIN|PRODUCT_LOGOUT|PRODUCT_ENTITLEMENT_STATUS|UPGRADE_INFO>\n"
+            )
         );
     }
 }
