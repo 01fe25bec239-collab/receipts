@@ -31,7 +31,7 @@ fn event_id() -> &'static str {
 }
 
 /// Always fails to read the artifact (an unreadable authoritative source).
-struct Unreadable;
+pub(crate) struct Unreadable;
 impl ArtifactMaterializer for Unreadable {
     fn materialize(
         &mut self,
@@ -512,7 +512,7 @@ fn upgraded_history_is_ambiguous_only_when_a_failure_sits_beside_a_success() {
         drop(conn);
         assert_eq!(
             SqliteStateRepository::migrate_existing_to_current(tmp.db_path()).unwrap(),
-            28
+            29
         );
         SqliteStateRepository::open(tmp.db_path()).unwrap()
     };
@@ -585,11 +585,11 @@ fn v21_store_migrates_to_v22_and_a_failed_step_leaves_exact_v21() {
     drop(conn);
     assert_eq!(
         SqliteStateRepository::migrate_existing_to_current(tmp.db_path()).unwrap(),
-        28
+        29
     );
     assert_eq!(
         SqliteStateRepository::migrate_existing_to_current(tmp.db_path()).unwrap(),
-        28,
+        29,
         "idempotent on a current store"
     );
     let conn = rusqlite::Connection::open(tmp.db_path()).unwrap();

@@ -38,6 +38,7 @@ pub(crate) mod v0026_remote_workflow;
 #[allow(dead_code)]
 pub(crate) mod v0027_workspace_recovery;
 pub(crate) mod v0028_workspace_recovery_progress;
+pub(crate) mod v0029_goal_dispatch_authority;
 
 use crate::error::StateError;
 
@@ -83,6 +84,7 @@ static REGISTERED: &[Migration] = &[
     v0026_remote_workflow::MIGRATION,
     v0027_workspace_recovery::MIGRATION,
     v0028_workspace_recovery_progress::MIGRATION,
+    v0029_goal_dispatch_authority::MIGRATION,
 ];
 
 /// The registered migration chain in application order.

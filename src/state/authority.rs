@@ -189,6 +189,27 @@ impl StateReader {
     ) -> Result<Vec<LogicalRoleHistoryEntryV1>, StateError> {
         self.inner.list_logical_role_history(role_id)
     }
+    /// Reads the immutable manager attribution for a leased reservation.
+    pub fn find_goal_dispatch_authority_v1(
+        &self,
+        project: &str,
+        dispatch: &str,
+    ) -> Result<Option<crate::GoalDispatchAuthorityV1>, StateError> {
+        self.inner
+            .find_goal_dispatch_authority_v1(project, dispatch)
+    }
+
+    /// Checks the reserved lease and continuation without advancing trusted time.
+    pub fn check_reserved_goal_dispatch_lease_v1(
+        &self,
+        clock: &dyn crate::TrustedClockV1,
+        project: &str,
+        dispatch: &str,
+    ) -> Result<crate::ContinuationClearanceV1, StateError> {
+        self.inner
+            .check_reserved_goal_dispatch_lease_v1(clock, project, dispatch)
+    }
+
     pub fn find_executor_binding(
         &self,
         binding_id: &str,

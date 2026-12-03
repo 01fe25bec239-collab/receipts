@@ -69,7 +69,7 @@ impl SqliteStateRepository {
         Ok(repo)
     }
 
-    /// Explicitly upgrades an exact v11–v27 State database to v28.
+    /// Explicitly upgrades an exact v11–v28 State database to v29.
     pub(crate) fn migrate_existing_to_current(path: impl AsRef<Path>) -> Result<u32, StateError> {
         let mut conn =
             Connection::open_with_flags(path.as_ref(), OpenFlags::SQLITE_OPEN_READ_WRITE)
@@ -99,83 +99,10 @@ impl SqliteStateRepository {
             Some(16) => graph_repository::verify_v16(&conn, GraphPhase::Migration)?,
             Some(17) => graph_repository::verify_v17(&conn, GraphPhase::Migration)?,
             Some(18) => graph_repository::verify_v18(&conn, GraphPhase::Migration)?,
-            Some(19) => {
-                migrations::v0020_trusted_core::apply(&conn)?;
-                migrations::v0021_publication_claims::apply(&conn)?;
-                migrations::v0022_order_and_seal::apply(&conn)?;
-                migrations::v0023_graph_publication_identity::apply(&conn)?;
-                migrations::v0024_wave3_setup::apply(&conn)?;
-                migrations::v0025_remote_publication::apply(&conn)?;
-                migrations::v0027_workspace_recovery::through_v26(&conn)?;
-                migrations::v0028_workspace_recovery_progress::through_v27(&conn)?;
-                migrations::v0028_workspace_recovery_progress::apply(&conn)?;
-                return Ok(28);
-            }
-            Some(20) => {
-                migrations::v0021_publication_claims::apply(&conn)?;
-                migrations::v0022_order_and_seal::apply(&conn)?;
-                migrations::v0023_graph_publication_identity::apply(&conn)?;
-                migrations::v0024_wave3_setup::apply(&conn)?;
-                migrations::v0025_remote_publication::apply(&conn)?;
-                migrations::v0027_workspace_recovery::through_v26(&conn)?;
-                migrations::v0028_workspace_recovery_progress::through_v27(&conn)?;
-                migrations::v0028_workspace_recovery_progress::apply(&conn)?;
-                return Ok(28);
-            }
-            Some(21) => {
-                migrations::v0022_order_and_seal::apply(&conn)?;
-                migrations::v0023_graph_publication_identity::apply(&conn)?;
-                migrations::v0024_wave3_setup::apply(&conn)?;
-                migrations::v0025_remote_publication::apply(&conn)?;
-                migrations::v0027_workspace_recovery::through_v26(&conn)?;
-                migrations::v0028_workspace_recovery_progress::through_v27(&conn)?;
-                migrations::v0028_workspace_recovery_progress::apply(&conn)?;
-                return Ok(28);
-            }
-            Some(22) => {
-                migrations::v0023_graph_publication_identity::apply(&conn)?;
-                migrations::v0024_wave3_setup::apply(&conn)?;
-                migrations::v0025_remote_publication::apply(&conn)?;
-                migrations::v0027_workspace_recovery::through_v26(&conn)?;
-                migrations::v0028_workspace_recovery_progress::through_v27(&conn)?;
-                migrations::v0028_workspace_recovery_progress::apply(&conn)?;
-                return Ok(28);
-            }
-            Some(23) => {
-                graph_repository::verify_v23(&conn, GraphPhase::Migration)?;
-                migrations::v0024_wave3_setup::apply(&conn)?;
-                migrations::v0025_remote_publication::apply(&conn)?;
-                migrations::v0027_workspace_recovery::through_v26(&conn)?;
-                migrations::v0028_workspace_recovery_progress::through_v27(&conn)?;
-                migrations::v0028_workspace_recovery_progress::apply(&conn)?;
-                return Ok(28);
-            }
-            Some(24) => {
-                migrations::v0025_remote_publication::apply(&conn)?;
-                migrations::v0027_workspace_recovery::through_v26(&conn)?;
-                migrations::v0028_workspace_recovery_progress::through_v27(&conn)?;
-                migrations::v0028_workspace_recovery_progress::apply(&conn)?;
-                return Ok(28);
-            }
-            Some(25) => {
-                migrations::v0027_workspace_recovery::through_v26(&conn)?;
-                migrations::v0028_workspace_recovery_progress::through_v27(&conn)?;
-                migrations::v0028_workspace_recovery_progress::apply(&conn)?;
-                return Ok(28);
-            }
-            Some(26) => {
-                graph_repository::verify_v26(&conn, GraphPhase::Migration)?;
-                migrations::v0028_workspace_recovery_progress::through_v27(&conn)?;
-                migrations::v0028_workspace_recovery_progress::apply(&conn)?;
-                return Ok(28);
-            }
-            Some(27) => {
-                migrations::v0028_workspace_recovery_progress::apply(&conn)?;
-                return Ok(28);
-            }
-            Some(28) => {
+            Some(19..=28) => {}
+            Some(29) => {
                 graph_repository::verify_current(&conn, GraphPhase::Migration)?;
-                return Ok(28);
+                return Ok(29);
             }
             // v1–v10 and unknown heads are typed unsupported legacy: no
             // automatic migration and no corruption misclassification.
@@ -209,17 +136,31 @@ impl SqliteStateRepository {
         if found.is_some_and(|v| v < 18) {
             migrations::v0018_manifest_successors::apply(&conn)?;
         }
-        migrations::v0019_row_identity::apply(&conn)?;
-        migrations::v0020_trusted_core::apply(&conn)?;
-        migrations::v0021_publication_claims::apply(&conn)?;
-        migrations::v0022_order_and_seal::apply(&conn)?;
-        migrations::v0023_graph_publication_identity::apply(&conn)?;
-        migrations::v0024_wave3_setup::apply(&conn)?;
-        migrations::v0025_remote_publication::apply(&conn)?;
-        migrations::v0027_workspace_recovery::through_v26(&conn)?;
-        migrations::v0028_workspace_recovery_progress::through_v27(&conn)?;
-        migrations::v0028_workspace_recovery_progress::apply(&conn)?;
-        Ok(28)
+        let steps = [
+            (
+                19,
+                migrations::v0019_row_identity::apply as fn(&Connection) -> Result<(), StateError>,
+            ),
+            (20, migrations::v0020_trusted_core::apply),
+            (21, migrations::v0021_publication_claims::apply),
+            (22, migrations::v0022_order_and_seal::apply),
+            (23, migrations::v0023_graph_publication_identity::apply),
+            (24, migrations::v0024_wave3_setup::apply),
+            (25, migrations::v0025_remote_publication::apply),
+            (26, migrations::v0027_workspace_recovery::through_v26),
+            (
+                27,
+                migrations::v0028_workspace_recovery_progress::through_v27,
+            ),
+            (28, migrations::v0028_workspace_recovery_progress::apply),
+            (29, migrations::v0029_goal_dispatch_authority::apply),
+        ];
+        for (version, apply) in steps {
+            if found.is_some_and(|head| head < version) {
+                apply(&conn)?;
+            }
+        }
+        Ok(29)
     }
 
     /// Version-reconciliation core of [`Self::open`], parameterized by the
@@ -694,6 +635,10 @@ fn bootstrap(conn: &mut Connection, chain: &[Migration]) -> Result<(), StateErro
         }
         if migration.version == 28 && migration.name == "workspace_recovery_progress" {
             migrations::v0028_workspace_recovery_progress::apply(conn)?;
+            continue;
+        }
+        if migration.version == 29 && migration.name == "goal_dispatch_authority" {
+            migrations::v0029_goal_dispatch_authority::apply(conn)?;
             continue;
         }
         let tx = conn
