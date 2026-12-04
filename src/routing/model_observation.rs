@@ -1,6 +1,5 @@
-//! Complete in-process ModelObservation (one local calibration datum). This
-//! is MR's own contract; W2 stores and codes it only. Calibration, blending
-//! and cost-to-acceptance estimation are later (MR-W5-2).
+//! Complete in-process ModelObservation (one local calibration datum).
+//! Operational validation and aggregation live in intelligence::calibration.
 
 use crate::policy_eligibility::ModelRoutingDateTimeV1;
 

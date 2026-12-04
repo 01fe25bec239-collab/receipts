@@ -88,6 +88,7 @@ pub use routing_request::{
 
 pub mod policy_eligibility;
 
+pub mod cost_estimator;
 pub mod persistence;
 pub mod router;
 #[cfg(test)]

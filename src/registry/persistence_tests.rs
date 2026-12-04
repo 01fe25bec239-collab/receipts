@@ -12,10 +12,17 @@ use crate::persistence::{
 use crate::test_state::*;
 
 pub(crate) fn persist_ops(core: &mut CoreHarness, specs: &[Spec]) -> PersistentRegistry {
+    persist_registry_ops(core, registry_ops(specs))
+}
+
+pub(crate) fn persist_registry_ops(
+    core: &mut CoreHarness,
+    ops: impl IntoIterator<Item = RegistryOp>,
+) -> PersistentRegistry {
     let scope = CoreHarness::scope();
     let mut reg = PersistentRegistry::new(PROJECT);
     let o = || obs(EvidenceConfidence::Unverified, FRESH);
-    for op in registry_ops(specs) {
+    for op in ops {
         match op {
             RegistryOp::Provider(p) => reg.insert_provider(core, &scope, p, o()),
             RegistryOp::Model(p, m) => reg.discover_model(core, &scope, p, m, o()),

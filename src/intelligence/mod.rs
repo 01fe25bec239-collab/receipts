@@ -2,9 +2,13 @@
 //! are gated by [`lifecycle_exits`] (N6, D5 producer deferral).
 pub use crate::registry::ModelIntelligenceService;
 
+pub mod calibration;
 pub mod lifecycle_exits;
 #[cfg(test)]
 mod lifecycle_exits_tests;
+pub mod metrics;
+pub mod refresh;
+pub mod service;
 use crate::registry::{CapabilityId, Observation, RuntimeId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,3 +190,6 @@ pub(crate) fn validate_transition_shape(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod service_tests;

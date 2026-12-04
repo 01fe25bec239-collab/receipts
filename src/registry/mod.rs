@@ -115,15 +115,36 @@ pub enum Compatibility {
     Unsupported,
 }
 
+/// Latest complete, sourced enumeration. Historic lists remain in State.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderModelList {
+    pub models: Vec<ModelId>,
+    pub observation: Observation,
+}
+
 /// Read-only exact lookups. Enumeration is lexical identity order, not quality.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Registry {
     providers: BTreeMap<ProviderId, ProviderRecord>,
+    model_lists: BTreeMap<ProviderId, ProviderModelList>,
     models: BTreeMap<ProviderId, BTreeMap<ModelId, ModelRecord>>,
     runtimes: BTreeMap<ProviderId, BTreeMap<RuntimeId, RuntimeRecord>>,
     evidence: BTreeMap<CapabilitySubject, BTreeMap<CapabilityId, Vec<CapabilityEvidence>>>,
 }
 impl Registry {
+    pub fn model_list(&self, provider: &str) -> Option<&ProviderModelList> {
+        self.model_lists.get(provider)
+    }
+
+    /// Counts latest capability slots with absent, unknown or conflicting values.
+    pub(crate) fn capability_slots(
+        &self,
+    ) -> impl Iterator<Item = (&CapabilitySubject, &CapabilityId)> {
+        self.evidence.iter().flat_map(|(subject, evidence)| {
+            evidence.keys().map(move |capability| (subject, capability))
+        })
+    }
+
     pub fn provider(&self, provider: &str) -> Option<&ProviderRecord> {
         self.providers.get(provider)
     }
