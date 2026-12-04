@@ -6,7 +6,14 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 
 use receipts_cli::hook::{ClaudeHookContext, run_claude_hook};
+use receipts_cli::legacy_product::{Operation, retirement_reply};
 use receipts_host_integration::claude::CLAUDE_HOOK_PAYLOAD_MAX_BYTES;
+
+const USAGE: &str = concat!(
+    "usage: receipts hook <claude|codex> <Event>",
+    " | receipts codex-native-enroll <directory> <executable> <project> <plugin>",
+    " | receipts <PRODUCT_LOGIN|PRODUCT_LOGOUT|PRODUCT_ENTITLEMENT_STATUS|UPGRADE_INFO>"
+);
 
 fn absolute(name: &str) -> Option<PathBuf> {
     std::env::var_os(name)
@@ -15,6 +22,17 @@ fn absolute(name: &str) -> Option<PathBuf> {
 }
 
 fn main() {
+    // Retired commands discard trailing operands, even when they aren't UTF-8.
+    if let Some(operation) = std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(Operation::from_token)
+    {
+        let reply = serde_json::to_string(&retirement_reply(operation))
+            .expect("serialize the fixed retirement reply");
+        println!("{reply}");
+        return;
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [command, root] = args.as_slice()
         && command == "__workspace-supervisor"
@@ -64,15 +82,11 @@ fn main() {
         }
     }
     let [hook, host, event] = args.as_slice() else {
-        eprintln!(
-            "usage: receipts hook <claude|codex> <Event> | receipts codex-native-enroll <directory> <executable> <project> <plugin>"
-        );
+        eprintln!("{USAGE}");
         std::process::exit(1);
     };
     if hook != "hook" || !matches!(host.as_str(), "claude" | "codex") {
-        eprintln!(
-            "usage: receipts hook <claude|codex> <Event> | receipts codex-native-enroll <directory> <executable> <project> <plugin>"
-        );
+        eprintln!("{USAGE}");
         std::process::exit(1);
     }
     // One byte past the bound is enough to refuse oversized input.

@@ -1,0 +1,97 @@
+{
+  "generation": 1,
+  "revision": 1,
+  "observed_at_ms": 1,
+  "rows": [
+    {
+      "key": {
+        "project": "harbor-rebuild",
+        "goal": "release-candidate",
+        "graph": "build-graph",
+        "task": "compile-macos",
+        "attempt": "attempt-1",
+        "workspace": "worktree-1",
+        "role_binding": "binding-1",
+        "handle_generation": 1
+      },
+      "revision": 1,
+      "session_alias": 1,
+      "observed": {
+        "provider": "openai",
+        "model": null
+      },
+      "lifecycle": "Running",
+      "acceptance": "Pending",
+      "activity": [
+        {
+          "sequence": 1,
+          "kind": "Started"
+        },
+        {
+          "sequence": 2,
+          "kind": "ToolStarted"
+        }
+      ]
+    },
+    {
+      "key": {
+        "project": "harbor-rebuild",
+        "goal": "release-candidate",
+        "graph": "build-graph",
+        "task": "verify-artifacts",
+        "attempt": "attempt-2",
+        "workspace": "worktree-2",
+        "role_binding": "binding-2",
+        "handle_generation": 1
+      },
+      "revision": 1,
+      "session_alias": 2,
+      "observed": {
+        "provider": "openai",
+        "model": null
+      },
+      "lifecycle": "Running",
+      "acceptance": "Pending",
+      "activity": [
+        {
+          "sequence": 1,
+          "kind": "Started"
+        },
+        {
+          "sequence": 2,
+          "kind": "ToolCompleted"
+        }
+      ]
+    },
+    {
+      "key": {
+        "project": "harbor-rebuild",
+        "goal": "release-candidate",
+        "graph": "build-graph",
+        "task": "check-manifests",
+        "attempt": "attempt-3",
+        "workspace": "worktree-3",
+        "role_binding": "binding-3",
+        "handle_generation": 1
+      },
+      "revision": 1,
+      "session_alias": 3,
+      "observed": {
+        "provider": "anthropic",
+        "model": "claude-fixture"
+      },
+      "lifecycle": "Running",
+      "acceptance": "Pending",
+      "activity": [
+        {
+          "sequence": 1,
+          "kind": "Started"
+        },
+        {
+          "sequence": 2,
+          "kind": "ToolCompleted"
+        }
+      ]
+    }
+  ]
+}
