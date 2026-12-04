@@ -1,0 +1,43 @@
+{
+  "catalog_revision": "compiled-a",
+  "project_id": "project-a",
+  "configuration_revision": "config-a",
+  "entries": [
+    {
+      "capability_id": "goal.semantic_evaluation",
+      "name": "Semantic goal evaluation",
+      "description": "Semantic goal evaluation",
+      "operations": [],
+      "build_supported": false,
+      "configuration": "ENABLED",
+      "status": "UNSUPPORTED_BUILD"
+    },
+    {
+      "capability_id": "graph.core",
+      "name": "Execution Graph compile and execute",
+      "description": "Execution Graph compile and execute",
+      "operations": ["START_GOAL", "ADVANCE_GOAL"],
+      "build_supported": true,
+      "configuration": "ENABLED",
+      "status": "CONFIGURED"
+    },
+    {
+      "capability_id": "graph.deterministic_checks",
+      "name": "Local quality gates",
+      "description": "Local quality gates",
+      "operations": ["ADVANCE_GOAL"],
+      "build_supported": true,
+      "configuration": "UNKNOWN",
+      "status": "CONFIGURATION_UNKNOWN"
+    },
+    {
+      "capability_id": "review.independent_a4",
+      "name": "Fresh independent auditor",
+      "description": "Fresh independent auditor",
+      "operations": ["REQUEST_INDEPENDENT_REVIEW"],
+      "build_supported": true,
+      "configuration": "DISABLED",
+      "status": "CONFIGURATION_DISABLED"
+    }
+  ]
+}

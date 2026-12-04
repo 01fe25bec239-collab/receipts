@@ -979,6 +979,7 @@ fn cleanup_evidence_covers_setup_failure_and_controller_unwind() {
         };
         std::thread::scope(|scope| {
             let controller = scope.spawn(|| {
+                let monitor_gate = (!setup).then(|| gate(&BEFORE_MONITOR));
                 if !setup {
                     super::live_attempt::START_CONTROLLER_PANIC.set(true);
                 }
@@ -987,7 +988,15 @@ fn cleanup_evidence_covers_setup_failure_and_controller_unwind() {
                     &ProcessTimeoutPolicy::new(LIMIT, GRACE).unwrap(),
                     customization,
                 ) {
-                    Ok(attempt) => assert!(attempt.wait_collect().is_err()),
+                    Ok(attempt) => {
+                        if let Some((arrived, release)) = monitor_gate {
+                            arrive(&arrived);
+                            // Publish the complete child identity before injecting its unwind.
+                            ws.ready();
+                            release.send(()).unwrap();
+                        }
+                        assert!(attempt.wait_collect().is_err());
+                    }
                     Err(_) => assert!(setup),
                 }
             });
@@ -1004,7 +1013,7 @@ fn cleanup_evidence_covers_setup_failure_and_controller_unwind() {
             controller.join().unwrap();
         });
         assert_eq!(report.status(), CleanupEvidenceStatus::Acknowledged);
-        if ws.0.join("pid").exists() {
+        if !setup {
             prove_empty(&ws, caller_process_group());
         }
     }

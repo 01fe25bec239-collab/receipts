@@ -1,0 +1,16 @@
+{
+  "decision_id": "decision-2",
+  "capability_id": "graph.core",
+  "subject": {
+    "project_id": "project-a",
+    "goal_id": "goal-a",
+    "graph_id": "graph-a",
+    "context_epoch": 0,
+    "operation": "START_GOAL"
+  },
+  "catalog_revision": "compiled-a",
+  "configuration_revision": "config-a",
+  "decided_at": "2026-12-03T00:00:00.000000002Z",
+  "outcome": "DENY",
+  "denial_reason": "AUTHORIZATION_MISSING"
+}

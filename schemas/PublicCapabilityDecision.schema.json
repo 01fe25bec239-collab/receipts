@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://receipts.invalid/orchestrator/schemas/PublicCapabilityDecision.schema.json",
+  "title": "Public Capability Decision",
+  "schema_version": "0.1.0-draft",
+  "x-owner": "BUILD-A2-ORCHESTRATION",
+  "description": "Passive decision for the product capability axis.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "decision_id", "capability_id", "subject", "catalog_revision",
+    "configuration_revision", "decided_at", "outcome"
+  ],
+  "properties": {
+    "decision_id": { "$ref": "#/$defs/id" },
+    "capability_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+(?![\\s\\S])"
+    },
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project_id", "goal_id", "graph_id", "context_epoch", "operation"],
+      "properties": {
+        "project_id": { "$ref": "#/$defs/id" },
+        "goal_id": { "$ref": "#/$defs/id" },
+        "graph_id": { "$ref": "#/$defs/id" },
+        "graph_version": { "type": "integer", "minimum": 1 },
+        "context_epoch": { "type": "integer", "minimum": 0 },
+        "node_id": { "$ref": "#/$defs/id" },
+        "workstream_id": { "$ref": "#/$defs/id" },
+        "operation": {
+          "enum": [
+            "START_GOAL", "ADVANCE_GOAL", "DISPATCH_WORKER", "BIND_MANAGER",
+            "DISPOSE_SUBTASK", "REQUEST_INDEPENDENT_REVIEW", "EXPAND_REPAIR", "EVALUATE_SEMANTIC"
+          ]
+        }
+      }
+    },
+    "catalog_revision": { "$ref": "#/$defs/id" },
+    "configuration_revision": { "$ref": "#/$defs/id" },
+    "authority_ref": { "$ref": "#/$defs/id" },
+    "decided_at": { "type": "string", "format": "date-time" },
+    "outcome": { "enum": ["ALLOW", "DENY"] },
+    "denial_reason": {
+      "enum": [
+        "UNKNOWN_CAPABILITY", "UNSUPPORTED_BUILD", "OPERATION_UNSUPPORTED",
+        "CONFIGURATION_UNKNOWN", "CONFIGURATION_DISABLED", "AUTHORIZATION_MISSING",
+        "AUTHORIZATION_DENIED", "AUTHORIZATION_STALE"
+      ]
+    }
+  },
+  "if": { "properties": { "outcome": { "const": "ALLOW" } } },
+  "then": {
+    "required": ["authority_ref"],
+    "not": { "required": ["denial_reason"] }
+  },
+  "else": { "required": ["denial_reason"] },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 200 }
+  }
+}
