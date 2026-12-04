@@ -275,7 +275,7 @@ impl TrustedCoreStore {
         Self::finish(repo, held)
     }
 
-    /// Explicitly upgrades an existing v11–v21 store to the current schema and
+    /// Explicitly upgrades an existing v11–v28 store to the current schema and
     /// opens it, under the same ownership/lock checks. Returns the new head.
     pub fn migrate_exclusive(path: impl AsRef<Path>) -> Result<(Self, u32), StateError> {
         let held = secure::prepare(path.as_ref(), false)?;
@@ -559,6 +559,25 @@ impl TrustedCoreStore {
         )?;
         self.repo.reserve_goal_dispatch_v1(request, start)
     }
+    /// Atomically reserves one fresh attempt with exact admitted manager evidence.
+    /// A replay reconciles the original operation without permitting another launch.
+    pub fn reserve_leased_goal_dispatch_v1(
+        &mut self,
+        admission: StateWriteAdmission,
+        clock: &dyn TrustedClockV1,
+        request: &crate::GoalDispatchV1,
+        start: &AttemptStart,
+        lease: &crate::DispatchLeaseV1,
+    ) -> Result<crate::SetupWriteOutcomeV1, StateError> {
+        self.check(
+            admission,
+            StateWriteOperationV1::GoalDispatch,
+            Bound::graph(&request.project_id, start.graph_id()),
+        )?;
+        self.repo
+            .reserve_leased_goal_dispatch_v1(clock, request, start, lease)
+    }
+
     pub fn resolve_goal_dispatch_v1(
         &mut self,
         admission: StateWriteAdmission,

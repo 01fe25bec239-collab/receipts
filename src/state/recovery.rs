@@ -138,7 +138,7 @@ impl RecoveryRefusalV1 {
     }
 }
 
-fn refused(role_id: &str, reason: RecoveryRefusalV1) -> StateError {
+pub(crate) fn refused(role_id: &str, reason: RecoveryRefusalV1) -> StateError {
     StateError::RecoveryRefused {
         role_id: role_id.to_string(),
         reason,
@@ -620,7 +620,7 @@ fn check_not_behind_watermark(
 
 /// The continuation decision for one role at trusted `now` (inner `Err` is
 /// a refusal; outer `Err` is a storage or decode failure).
-fn clearance(
+pub(crate) fn clearance(
     conn: &Connection,
     role: &LogicalRole,
     now: &CanonicalTimestampV1,
@@ -866,7 +866,11 @@ fn blocking_binding(
     }
 }
 
-fn other_a1_bound(conn: &Connection, project_id: &str, role_id: &str) -> Result<bool, StateError> {
+pub(crate) fn other_a1_bound(
+    conn: &Connection,
+    project_id: &str,
+    role_id: &str,
+) -> Result<bool, StateError> {
     conn.query_row(
         "SELECT 1 FROM logical_role r JOIN executor_binding b ON b.role_id=r.role_id WHERE r.project_id=?1 AND r.role_type='RUNTIME_A1' AND r.role_id<>?2 AND (b.released_at IS NULL OR b.release_reason IS NULL) LIMIT 1",
         params![project_id, role_id],

@@ -312,3 +312,32 @@ Migration 23 adds immutable `graph_publication_identity`, recording a digest of 
 ## Bundled SQLite security baseline
 
 The root exact pin is `rusqlite =0.41.0` with `bundled` retained; Cargo.lock resolves `libsqlite3-sys 0.39.1` (SQLite 3.54.1). This replaces the bundled version reported by [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html). `tests::linked_sqlite_meets_the_bundled_security_floor` reads `sqlite_version()` and `sqlite_source_id()` from a real State connection and requires at least SQLite 3.54.0. Migration SQL, schema verification and immutability rules are unchanged. Independent successor review and fresh applicable security qualification are required for the changed dependency graph.
+
+### Lease-qualified goal dispatch
+
+Trusted Core can reserve a managed dispatch with
+`TrustedCoreStore::reserve_leased_goal_dispatch_v1`. It supplies the expected
+manager role, binding and lease deadline. State verifies the live manager and
+ordered reread against the current project epoch, then records immutable
+attribution with one attempt and one dispatch-count charge. The manager's
+runtime and the child attempt's runtime are independent.
+
+Project schema 29 is a writer fence. It adds a ledger row and keeps the
+existing tables, triggers and legacy reservation bytes. Use explicit
+`TrustedCoreStore::migrate_exclusive` to upgrade a supported existing project
+store. A prior writer refuses the new head.
+
+The restricted State reader and repository expose
+`find_goal_dispatch_authority_v1` for readback and
+`check_reserved_goal_dispatch_lease_v1` for a read-only final lease check.
+The final check requires the original binding and reread, and allows a later
+deadline on that same binding. A newer reread requires reconciliation by
+the coordinator. Historical attribution remains readable after resolution,
+expiry or rebind. Legacy reservations have no manager attribution. A managed
+retry cannot adopt a legacy reservation.
+
+A live coordinator must hold the fresh `Applied` outcome, perform the final
+check, and confirm its own launch authorization before initiating an external
+effect. A replay reconciles retained evidence without a second launch.
+These State APIs do not perform external launch or apply Core's capability,
+routing or non-count budget policy.

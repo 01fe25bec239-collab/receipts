@@ -260,6 +260,18 @@ mod output_ref_tests;
 #[cfg(test)]
 mod row_identity_tests;
 
+pub mod goal_dispatch_authority;
+#[cfg(test)]
+mod goal_dispatch_authority_tests;
+pub use goal_dispatch_authority::{DispatchLeaseV1, GoalDispatchAuthorityV1};
+/// State records for goal setup, dispatch and finalization.
+///
+/// ```
+/// use receipts_state::GoalDispatchV1;
+/// use receipts_state::wave3_setup::GoalDispatchV1 as ModuleGoalDispatch;
+///
+/// let _: fn(ModuleGoalDispatch) -> GoalDispatchV1 = |dispatch| dispatch;
+/// ```
 pub mod wave3_setup;
 pub use wave3_setup::{
     FinalizationRecordV1, GoalDefinitionV1, GoalDispatchRecordV1, GoalDispatchV1, GoalProgressV1,

@@ -1019,7 +1019,7 @@ fn workspace_recovery_v26_migration_preserves_rows_rolls_back_and_verifies_guard
         TrustedCoreStore::open_exclusive(dir.db()),
         Err(StateError::SchemaVersionMismatch {
             found: 26,
-            supported: 28
+            supported: 29
         })
     ));
     let conn = rusqlite::Connection::open(dir.db()).unwrap();
@@ -1038,7 +1038,7 @@ fn workspace_recovery_v26_migration_preserves_rows_rolls_back_and_verifies_guard
     conn.execute_batch("DROP TRIGGER fail27").unwrap();
     drop(conn);
     let (store, version) = TrustedCoreStore::migrate_exclusive(dir.db()).unwrap();
-    assert_eq!(version, 28);
+    assert_eq!(version, 29);
     assert_eq!(store.store_id(), id);
     assert_eq!(
         store.reader().find_attempt(legacy.attempt_id()).unwrap(),
@@ -1046,7 +1046,7 @@ fn workspace_recovery_v26_migration_preserves_rows_rolls_back_and_verifies_guard
     );
     drop(store);
     let (store, version) = TrustedCoreStore::migrate_exclusive(dir.db()).unwrap();
-    assert_eq!(version, 28);
+    assert_eq!(version, 29);
     drop(store);
     let conn = rusqlite::Connection::open(dir.db()).unwrap();
     conn.execute_batch("DROP TRIGGER workspace_recovery_control_update")
@@ -1060,7 +1060,7 @@ fn workspace_recovery_v26_migration_preserves_rows_rolls_back_and_verifies_guard
 fn workspace_recovery_external_v26_upgrade() {
     let path = std::env::var_os("D4_V26_DB").expect("external archived-v26 fixture path");
     let (store, head) = TrustedCoreStore::migrate_exclusive(path).unwrap();
-    assert_eq!(head, 28);
+    assert_eq!(head, 29);
     let row = store
         .reader()
         .find_attempt(&AttemptId::parse(ACCEPTED).unwrap())
@@ -1463,7 +1463,7 @@ fn workspace_recovery_f1_acceptance_advances_the_enforced_workspace_baseline() {
 }
 
 pub(crate) fn remove_v28(conn: &rusqlite::Connection) {
-    conn.execute_batch("DROP TABLE IF EXISTS workspace_recovery_progress; DELETE FROM state_schema_version WHERE version=28;").unwrap();
+    conn.execute_batch("DROP TABLE IF EXISTS workspace_recovery_progress; DELETE FROM state_schema_version WHERE version IN (28,29);").unwrap();
 }
 
 fn progress_rows(f: &Fixture) -> Vec<String> {
@@ -1767,11 +1767,11 @@ fn workspace_recovery_f1_v27_history_is_preserved_without_inventing_order() {
             TrustedCoreStore::open_exclusive(&path),
             Err(StateError::SchemaVersionMismatch {
                 found: 27,
-                supported: 28
+                supported: 29
             })
         ));
         let (store, head) = TrustedCoreStore::migrate_exclusive(&path).unwrap();
-        assert_eq!(head, 28);
+        assert_eq!(head, 29);
         f.store = store;
         assert_eq!(
             prior,
@@ -1819,4 +1819,120 @@ fn workspace_recovery_f1_v27_history_is_preserved_without_inventing_order() {
             f.store.append_attempt_started(g, other).unwrap();
         }
     }
+}
+
+#[test]
+fn workspace_recovery_fences_leased_reservation_and_unsettled_pre_effect_check() {
+    use crate::recovery_tests::{
+        ARTIFACT_BYTES, Artifacts, NoRepository, Supplier, digest_of, manifest, rehydration_request,
+    };
+    let mut f = Fixture::new();
+    let evidence = RoleChangeEvidenceV1 {
+        changed_at: CanonicalTimestampV1::parse(T_BEFORE).unwrap(),
+        reason: None,
+    };
+    f.store
+        .supersede_context_manifest(
+            grant(&f.store, StateWriteOperationV1::LogicalRole, false),
+            "role-1",
+            &crate::tests::state_epoch(0),
+            "manifest-role-1",
+            manifest(
+                "lease-manifest",
+                "role-1",
+                0,
+                &digest_of("artifact-arch", ARTIFACT_BYTES),
+            ),
+            &evidence,
+        )
+        .unwrap();
+    f.store
+        .rehydrate_context(
+            grant(&f.store, StateWriteOperationV1::ContextRehydration, false),
+            rehydration_request("lease-reread", "lease-manifest", 0, "b1"),
+            &mut NoRepository,
+            &mut Artifacts(ARTIFACT_BYTES.to_vec()),
+            &mut Supplier("01ARZ3NDEKTSV4RRFFQ69G5FB2"),
+        )
+        .unwrap();
+    let lease = DispatchLeaseV1 {
+        manager_role_id: "role-1".into(),
+        expected_binding_id: "b1".into(),
+        expected_lease_expires_at: T_DEADLINE.into(),
+    };
+    let mut dispatch = GoalDispatchV1 {
+        project_id: PROJECT.into(),
+        goal_id: "goal".into(),
+        dispatch_id: "leased".into(),
+        expected_revision: "1".into(),
+        context_epoch: "0".into(),
+        graph_version: "1".into(),
+    };
+    let parallel_node = AttemptStart::new(
+        AttemptId::parse(FRESH).unwrap(),
+        PROJECT,
+        "graph",
+        "n\0😀",
+        "1",
+        AttemptRole::RuntimeA3,
+        "child-runtime",
+        "workspace",
+        &f.anchor.accepted_commit,
+        T_BEFORE,
+    )
+    .unwrap();
+    f.store
+        .reserve_leased_goal_dispatch_v1(
+            grant(&f.store, StateWriteOperationV1::GoalDispatch, true),
+            &trusted_clock_at(T_BEFORE),
+            &dispatch,
+            &parallel_node,
+            &lease,
+        )
+        .unwrap();
+    assert!(
+        f.store
+            .reader()
+            .check_reserved_goal_dispatch_lease_v1(&trusted_clock_at(T_BEFORE), PROJECT, "leased",)
+            .is_ok()
+    );
+    f.claim();
+    let before = crate::atomic_publication_tests::fingerprint(&f.store);
+    assert_eq!(
+        reason(f.store.reader().check_reserved_goal_dispatch_lease_v1(
+            &trusted_clock_at(T_LATER),
+            PROJECT,
+            "leased",
+        )),
+        WorkspaceRecoveryRefusalV1::ActiveRecovery,
+    );
+    dispatch.dispatch_id = "other".into();
+    dispatch.expected_revision = "2".into();
+    let foreign_workspace = AttemptStart::new(
+        AttemptId::parse("01ARZ3NDEKTSV4RRFFQ69G5FB3").unwrap(),
+        PROJECT,
+        "graph",
+        "n2",
+        "2",
+        AttemptRole::RuntimeA3,
+        "other-runtime",
+        "different-workspace",
+        &f.anchor.accepted_commit,
+        T_LATER,
+    )
+    .unwrap();
+    assert_eq!(
+        reason(f.store.reserve_leased_goal_dispatch_v1(
+            grant(&f.store, StateWriteOperationV1::GoalDispatch, true),
+            &trusted_clock_at(T_LATER),
+            &dispatch,
+            &foreign_workspace,
+            &lease,
+        )),
+        WorkspaceRecoveryRefusalV1::ActiveRecovery,
+    );
+    assert_eq!(
+        crate::atomic_publication_tests::fingerprint(&f.store),
+        before
+    );
 }

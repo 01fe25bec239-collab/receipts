@@ -438,7 +438,7 @@ fn v24_upgrade_is_forward_only_atomic_and_exactly_guarded() {
     conn.execute_batch("DROP TRIGGER fail24").unwrap();
     drop(conn);
     let (store, version) = TrustedCoreStore::migrate_exclusive(dir.db()).unwrap();
-    assert_eq!(version, 28);
+    assert_eq!(version, 29);
     assert!(
         store
             .reader()
@@ -448,7 +448,7 @@ fn v24_upgrade_is_forward_only_atomic_and_exactly_guarded() {
     );
     drop(store);
     let (mut store, version) = TrustedCoreStore::migrate_exclusive(dir.db()).unwrap();
-    assert_eq!(version, 28);
+    assert_eq!(version, 29);
     let conn = rusqlite::Connection::open(dir.db()).unwrap();
     for table in [
         "goal_history",

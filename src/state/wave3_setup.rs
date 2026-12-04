@@ -7,9 +7,15 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttemptFinish, AttemptId, AttemptStart, GraphPhase, SqliteStateRepository, StateEpochValueV1,
-    StateError, graph_repository as graph,
+    AttemptFinish, AttemptId, AttemptRecord, AttemptStart, ContinuationClearanceV1,
+    DispatchLeaseV1, GoalDispatchAuthorityV1, GraphPhase, SqliteStateRepository, StateEpochValueV1,
+    StateError, TrustedClockV1, graph_repository as graph,
 };
+
+use crate::goal_dispatch_authority::{
+    self as authority, DeadlineCheck, LeasedReservation, LeasedReservationBody,
+};
+use crate::trusted_time::{accept_sample, require_current_sample, validate_sample};
 
 /// Closed refusal reasons; no supplied identifiers or payloads are formatted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +28,9 @@ pub enum SetupRefusalV1 {
     BudgetExhausted,
     ConflictingReplay,
     UnresolvedLaunch,
+    StaleLease,
+    MissingDispatchAuthority,
+    SettledDispatch,
 }
 fn refuse(reason: SetupRefusalV1) -> StateError {
     StateError::SetupRefused { reason }
@@ -322,13 +331,33 @@ impl SqliteStateRepository {
         request: &GoalDispatchV1,
         start: &AttemptStart,
     ) -> Result<SetupWriteOutcomeV1, StateError> {
+        self.reserve_dispatch(request, start, None)
+    }
+
+    pub(crate) fn reserve_leased_goal_dispatch_v1(
+        &mut self,
+        clock: &dyn TrustedClockV1,
+        request: &GoalDispatchV1,
+        start: &AttemptStart,
+        lease: &DispatchLeaseV1,
+    ) -> Result<SetupWriteOutcomeV1, StateError> {
+        lease.validate()?;
+        self.reserve_dispatch(request, start, Some((clock, lease)))
+    }
+
+    fn reserve_dispatch(
+        &mut self,
+        request: &GoalDispatchV1,
+        start: &AttemptStart,
+        managed: Option<(&dyn TrustedClockV1, &DispatchLeaseV1)>,
+    ) -> Result<SetupWriteOutcomeV1, StateError> {
         valid_ids(&[&request.project_id, &request.goal_id, &request.dispatch_id])?;
         number(&request.expected_revision)?;
         number(&request.context_epoch)?;
         if !graph::positive(&request.graph_version) || request.project_id != start.project_id() {
             return Err(refuse(SetupRefusalV1::ForeignEvidence));
         }
-        let identity = encode(&(request, start.canonical()))?;
+        let start_json = start.canonical();
         graph::write_transaction(self.connection(), |conn| {
             crate::workspace_recovery::guard_attempt(conn, start.attempt_id().as_str())?;
             crate::workspace_recovery::guard_start_custody(
@@ -338,16 +367,20 @@ impl SqliteStateRepository {
                 start.graph_id(),
                 start.node_id(),
             )?;
-            let stored: Option<String> = conn
-                .query_row(
-                    "SELECT request_json FROM goal_dispatch WHERE project_id=?1 AND dispatch_id=?2",
-                    params![request.project_id, request.dispatch_id],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(sql)?;
-            if let Some(stored) = stored {
-                return if stored == identity {
+            if let Some(stored) = dispatch_in_tx(conn, &request.project_id, &request.dispatch_id)? {
+                let exact = match (managed, &stored.attribution) {
+                    (Some((_, lease)), Some((body, _))) => {
+                        &body.manager == lease
+                            && &stored.record.request == request
+                            && stored.attempt.start_canonical() == start_json
+                    }
+                    (None, None) => {
+                        stored.legacy_identity.as_deref()
+                            == Some(encode(&(request, start_json))?.as_str())
+                    }
+                    _ => false,
+                };
+                return if exact {
                     Ok(SetupWriteOutcomeV1::Replayed)
                 } else {
                     Err(refuse(SetupRefusalV1::ConflictingReplay))
@@ -368,27 +401,10 @@ impl SqliteStateRepository {
                 &request.expected_revision,
                 &request.context_epoch,
             )?;
-            current_epoch(conn, &request.project_id, &request.context_epoch)?;
-            let graph = check_graph(conn, &goal.definition)?;
-            if graph
-                .context_epoch()
-                .is_some_and(|epoch| epoch.as_str() != request.context_epoch)
-            {
-                return Err(refuse(SetupRefusalV1::StaleEpoch));
-            }
-            let start_json = start.canonical();
-            if start.graph_id() != goal.definition.graph_id
-                || graph.current_version() != request.graph_version
-                || !graph
-                    .nodes()
-                    .iter()
-                    .any(|n| Some(n.node_id()) == start_json[3].as_str())
-            {
-                return Err(refuse(SetupRefusalV1::ForeignEvidence));
-            }
+            check_dispatch_graph(conn, request, &goal, start.graph_id(), start.node_id())?;
             // A previous unfinished external boundary blocks a replacement for
             // that node, while unrelated nodes may reserve concurrently.
-            let unresolved:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM goal_dispatch d JOIN attempt_started a ON a.attempt_id=d.attempt_id LEFT JOIN goal_dispatch_resolution r ON r.project_id=d.project_id AND r.dispatch_id=d.dispatch_id LEFT JOIN attempt_finished f ON f.attempt_id=a.attempt_id WHERE d.project_id=?1 AND d.goal_id=?2 AND a.node_id=?3 AND NOT EXISTS(SELECT 1 FROM workspace_recovery_resolution z WHERE z.project_id=d.project_id AND z.attempt_id=a.attempt_id) AND (r.resolution IS NULL OR r.resolution='UNCERTAIN' OR (r.resolution='LAUNCHED' AND f.attempt_id IS NULL)))",params![request.project_id,request.goal_id,start_json[3].as_str()],|r|r.get(0)).map_err(sql)?;
+            let unresolved:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM goal_dispatch d JOIN attempt_started a ON a.attempt_id=d.attempt_id LEFT JOIN goal_dispatch_resolution r ON r.project_id=d.project_id AND r.dispatch_id=d.dispatch_id LEFT JOIN attempt_finished f ON f.attempt_id=a.attempt_id WHERE d.project_id=?1 AND d.goal_id=?2 AND a.node_id=?3 AND NOT EXISTS(SELECT 1 FROM workspace_recovery_resolution z WHERE z.project_id=d.project_id AND z.attempt_id=a.attempt_id) AND (r.resolution IS NULL OR r.resolution='UNCERTAIN' OR (r.resolution='LAUNCHED' AND f.attempt_id IS NULL)))",params![request.project_id,request.goal_id,start.node_id()],|r|r.get(0)).map_err(sql)?;
             if unresolved {
                 return Err(refuse(SetupRefusalV1::UnresolvedLaunch));
             }
@@ -398,6 +414,18 @@ impl SqliteStateRepository {
             }
             goal.dispatches_used = used.to_string();
             goal.revision = number(&goal.revision)?.successor()?.to_string();
+            let identity = if let Some((clock, lease)) = managed {
+                let (sample, now) = validate_sample(clock.sample()?)?;
+                accept_sample(conn, &request.project_id, &sample, &now)?;
+                crate::write_fault::boundary()?;
+                let clearance =
+                    authority::clearance(conn, request, lease, &now, DeadlineCheck::Exact)?;
+                encode(&LeasedReservation::new(
+                    request, start_json, lease, clearance, sample,
+                )?)?
+            } else {
+                encode(&(request, start_json))?
+            };
             crate::attempt::insert_start_in_tx(conn, start)?;
             crate::write_fault::boundary()?;
             conn.execute(
@@ -429,7 +457,8 @@ impl SqliteStateRepository {
         }
         graph::write_transaction(self.connection(), |conn| {
             let record = dispatch_in_tx(conn, project, dispatch)?
-                .ok_or_else(|| refuse(SetupRefusalV1::MissingEvidence))?;
+                .ok_or_else(|| refuse(SetupRefusalV1::MissingEvidence))?
+                .record;
             crate::workspace_recovery::guard_attempt(conn, record.attempt_id.as_str())?;
             if let Some(stored) = record.resolution {
                 return if stored == resolution
@@ -466,20 +495,130 @@ impl SqliteStateRepository {
     ) -> Result<Option<GoalDispatchRecordV1>, StateError> {
         valid_ids(&[project, dispatch])?;
         crate::graph_history::read_transaction(self.connection(), |conn| {
-            dispatch_in_tx(conn, project, dispatch)
+            Ok(dispatch_in_tx(conn, project, dispatch)?.map(|stored| stored.record))
+        })
+    }
+
+    /// Reads historical attribution. A legacy reservation has no such evidence.
+    pub fn find_goal_dispatch_authority_v1(
+        &self,
+        project: &str,
+        dispatch: &str,
+    ) -> Result<Option<GoalDispatchAuthorityV1>, StateError> {
+        valid_ids(&[project, dispatch])?;
+        crate::graph_history::read_transaction(self.connection(), |conn| {
+            Ok(dispatch_in_tx(conn, project, dispatch)?.and_then(|stored| {
+                stored
+                    .attribution
+                    .map(|(body, clearance)| body.into_authority(stored.record, clearance))
+            }))
+        })
+    }
+
+    /// Read-only last check for the coordinator holding the original Applied result.
+    pub fn check_reserved_goal_dispatch_lease_v1(
+        &self,
+        clock: &dyn TrustedClockV1,
+        project: &str,
+        dispatch: &str,
+    ) -> Result<ContinuationClearanceV1, StateError> {
+        valid_ids(&[project, dispatch])?;
+        crate::graph_history::read_transaction(self.connection(), |conn| {
+            let stored = dispatch_in_tx(conn, project, dispatch)?
+                .ok_or_else(|| refuse(SetupRefusalV1::MissingEvidence))?;
+            let (body, original_clearance) = stored
+                .attribution
+                .ok_or_else(|| refuse(SetupRefusalV1::MissingDispatchAuthority))?;
+            if stored.record.resolution.is_some() || stored.attempt.is_finished() {
+                return Err(refuse(SetupRefusalV1::SettledDispatch));
+            }
+
+            let request = &stored.record.request;
+            let attempt = &stored.attempt;
+            let goal =
+                goal_at(conn, project, &request.goal_id, None)?.ok_or_else(graph::corrupt)?;
+            if goal.context_epoch != request.context_epoch {
+                return Err(refuse(SetupRefusalV1::StaleEpoch));
+            }
+            check_dispatch_graph(conn, request, &goal, attempt.graph_id(), attempt.node_id())?;
+            crate::workspace_recovery::guard_attempt(conn, attempt.attempt_id().as_str())?;
+            crate::workspace_recovery::guard_start(
+                conn,
+                project,
+                attempt.workspace_id(),
+                attempt.start_sha(),
+                attempt.graph_id(),
+                attempt.node_id(),
+            )?;
+            let (sample, at) = validate_sample(clock.sample()?)?;
+            require_current_sample(conn, project, &sample, &at)?;
+            let clearance = authority::clearance(
+                conn,
+                request,
+                &body.manager,
+                &at,
+                DeadlineCheck::RenewalAllowed,
+            )?;
+            if clearance != original_clearance {
+                return Err(refuse(SetupRefusalV1::StaleLease));
+            }
+            Ok(clearance)
         })
     }
 }
+
+fn check_dispatch_graph(
+    conn: &Connection,
+    request: &GoalDispatchV1,
+    goal: &GoalRecordV1,
+    graph_id: &str,
+    node_id: &str,
+) -> Result<(), StateError> {
+    current_epoch(conn, &request.project_id, &request.context_epoch)?;
+    let graph = check_graph(conn, &goal.definition)?;
+    if graph
+        .context_epoch()
+        .is_some_and(|epoch| epoch.as_str() != request.context_epoch)
+    {
+        return Err(refuse(SetupRefusalV1::StaleEpoch));
+    }
+    if graph_id != goal.definition.graph_id
+        || graph.current_version() != request.graph_version
+        || !graph.nodes().iter().any(|node| node.node_id() == node_id)
+    {
+        return Err(refuse(SetupRefusalV1::ForeignEvidence));
+    }
+    Ok(())
+}
+
+struct StoredDispatch {
+    record: GoalDispatchRecordV1,
+    attempt: AttemptRecord,
+    legacy_identity: Option<String>,
+    attribution: Option<(LeasedReservationBody, ContinuationClearanceV1)>,
+}
+
 type DispatchRow = (String, String, Option<String>, Option<String>, String);
 
 fn dispatch_in_tx(
     conn: &Connection,
     project: &str,
     dispatch: &str,
-) -> Result<Option<GoalDispatchRecordV1>, StateError> {
+) -> Result<Option<StoredDispatch>, StateError> {
     let row:Option<DispatchRow>=conn.query_row("SELECT d.request_json,d.attempt_id,r.resolution,r.evidence_ref,d.goal_id FROM goal_dispatch d LEFT JOIN goal_dispatch_resolution r ON r.project_id=d.project_id AND r.dispatch_id=d.dispatch_id WHERE d.project_id=?1 AND d.dispatch_id=?2",params![project,dispatch],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(sql)?;
     row.map(|(json, id, resolution, evidence_ref, goal_id)| {
-        let (request, start): (GoalDispatchV1, serde_json::Value) = decode(&json)?;
+        let managed = if json.trim_start().starts_with('{') {
+            Some(decode::<LeasedReservation>(&json)?.verified_body()?)
+        } else {
+            None
+        };
+        let legacy;
+        let (request, start) = if let Some(body) = &managed {
+            (&body.request, &body.start)
+        } else {
+            legacy = decode::<(GoalDispatchV1, serde_json::Value)>(&json)?;
+            (&legacy.0, &legacy.1)
+        };
         if request.goal_id != goal_id
             || request.project_id != project
             || request.dispatch_id != dispatch
@@ -506,11 +645,47 @@ fn dispatch_in_tx(
         .ok_or_else(graph::corrupt)?;
         if attempt.project_id() != project
             || attempt.graph_id() != goal.definition.graph_id
-            || attempt.start_canonical() != start
+            || &attempt.start_canonical() != start
             || goal.context_epoch != request.context_epoch
         {
             return Err(graph::corrupt());
         }
+        let clearance = managed
+            .as_ref()
+            .map(|body| {
+                let successor = number(&goal.revision)?.successor()?;
+                let charged = goal_at(conn, project, &request.goal_id, Some(successor.as_str()))?
+                    .ok_or_else(graph::corrupt)?;
+                let graph_matches: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM graph_versions v JOIN graph_nodes n
+                    USING(project_id,graph_id,graph_version)
+                    WHERE v.project_id=?1 AND v.graph_id=?2 AND v.graph_version=?3
+                    AND v.goal_id=?4 AND (v.context_epoch IS NULL OR v.context_epoch=?5)
+                    AND n.node_id=?6)",
+                        params![
+                            project,
+                            attempt.graph_id(),
+                            request.graph_version,
+                            request.goal_id,
+                            request.context_epoch,
+                            attempt.node_id()
+                        ],
+                        |row| row.get(0),
+                    )
+                    .map_err(sql)?;
+                if !graph_matches
+                    || charged.definition != goal.definition
+                    || charged.context_epoch != goal.context_epoch
+                    || charged.continuation_ref != goal.continuation_ref
+                    || charged.dispatches_used
+                        != number(&goal.dispatches_used)?.successor()?.as_str()
+                {
+                    return Err(graph::corrupt());
+                }
+                body.verify_evidence(conn)
+            })
+            .transpose()?;
         let resolution = resolution
             .map(|s| match s.as_str() {
                 "LAUNCHED" => Ok(LaunchResolutionV1::Launched),
@@ -519,11 +694,20 @@ fn dispatch_in_tx(
                 _ => Err(graph::corrupt()),
             })
             .transpose()?;
-        Ok(GoalDispatchRecordV1 {
-            request,
+        if resolution.is_some() != evidence_ref.is_some() || evidence_ref.as_deref() == Some("") {
+            return Err(graph::corrupt());
+        }
+        let record = GoalDispatchRecordV1 {
+            request: request.clone(),
             attempt_id,
             resolution,
             evidence_ref,
+        };
+        Ok(StoredDispatch {
+            record,
+            attempt,
+            legacy_identity: managed.is_none().then_some(json),
+            attribution: managed.zip(clearance),
         })
     })
     .transpose()
